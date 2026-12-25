@@ -469,6 +469,18 @@ def main():
     accounts, dropped = dedupe_accounts(accounts)
     if dropped:
         print("[i] 去重：移除 %d 条重复或过期条目（同账号保留有效期最长的 token）" % dropped)
+
+    # 到期概览：一眼看出每个号还能撑几天（云端读的是 Secret 里的真值）
+    print("--- 到期概览 ---")
+    for a in accounts:
+        at = token_exp(a.get("token") or "")
+        rt = a.get("refreshToken") or a.get("rt") or ""
+        rte = token_exp(rt) if rt else 0
+        now = time.time()
+        print("  %-8s AT 剩 %-9s RT 剩 %s"
+              % (mask(a.get("name", "?")),
+                 ("%.1f 天" % ((at - now) / 86400)) if at else "-",
+                 ("%.1f 天" % ((rte - now) / 86400)) if rte else "无"))
     lines = []
     summary = {"ok": 0, "already": 0, "expired": 0, "failed": 0}
     renewed = 0
