@@ -416,6 +416,27 @@ def do_checkin(acct):
     return classify(resp)
 
 
+def fetch_credits(acct):
+    """查询签到活动状态，返回 (积分总数, 连签天数)；失败返回 (None, None)。
+
+    实测字段：{"code":0,"data":{"total_credits":8700,"streak_days":87,...}}
+    查询失败只影响展示，不影响签到结果。
+    """
+    tok = acct.get("token") or ""
+    if not tok:
+        return None, None
+    try:
+        r = requests.post(STATUS_URL,
+                          headers=build_headers(tok, acct.get("uid", "")),
+                          json=[], timeout=15)
+        if r.status_code != 200:
+            return None, None
+        d = r.json().get("data") or {}
+        return d.get("total_credits"), d.get("streak_days")
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
 def push(title, content):
     """可选：PushPlus / Server酱 微信推送。"""
     token = os.environ.get("PUSHPLUS_TOKEN")
@@ -484,6 +505,13 @@ def main():
     lines = []
     summary = {"ok": 0, "already": 0, "expired": 0, "failed": 0}
     renewed = 0
+
+    def row(icon, name, short, credits, streak):
+        """一行一个账号，固定用 ｜ 分隔，不依赖等宽字体对齐。"""
+        c = "-" if credits is None else str(credits)
+        s = "-" if streak is None else str(streak)
+        return "%s %s ｜ %s ｜ 积分 %s ｜ 连签 %s 天" % (icon, name, short, c, s)
+
     for acct in accounts:
         name = acct.get("name", "?")
         ok, note = ensure_token(acct)
@@ -497,18 +525,25 @@ def main():
         if not ok:
             summary["expired"] += 1
             print("⚠️ %s: %s" % (mask(name), note))
-            lines.append("⚠️ %s: %s" % (name, note))
+            lines.append(row("⚠️", name, "失效：" + note[:24], None, None))
             continue
         status, detail = do_checkin(acct)
         summary[status] += 1
         icon = {"ok": "✅", "already": "🟢", "expired": "⚠️", "failed": "❌"}[status]
+        short = {"ok": "已签到", "already": "已签到", "expired": "已失效", "failed": "失败"}[status]
+        if status in ("expired", "failed"):
+            short = ("401 失效" if "401" in detail else detail[:24])
+        credits, streak = fetch_credits(acct) if status in ("ok", "already") else (None, None)
         # 控制台/Actions 日志脱敏；微信推送里保留完整账号名便于识别
-        print("%s %s: %s" % (icon, mask(name), detail))
-        lines.append("%s %s: %s" % (icon, name, detail))
+        print("%s %s: %s ｜ 积分 %s ｜ 连签 %s 天"
+              % (icon, mask(name), detail,
+                 "-" if credits is None else credits, "-" if streak is None else streak))
+        lines.append(row(icon, name, short, credits, streak))
 
-    total = ("签到完成 | 成功 %d / 已签 %d / 失效 %d / 失败 %d"
+    total = ("成功 %d / 已签 %d / 失效 %d / 失败 %d"
              % (summary["ok"], summary["already"], summary["expired"], summary["failed"]))
-    print(total)
+    print("签到完成 | " + total)
+    lines.append("——————————————")
     lines.append(total)
     if renewed:
         print("本轮续期 %d 个账号，Secret 已逐次回写。" % renewed)
@@ -526,7 +561,7 @@ def main():
         else:
             print("[W] 未能写入主 Secret，保留待下轮重试")
 
-    push("WorkBuddy 签到", "\n".join(lines))
+    push("WorkBuddy 签到 " + time.strftime("%m-%d"), "\n".join(lines))
 
 
 if __name__ == "__main__":
