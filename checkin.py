@@ -561,7 +561,9 @@ def main():
         else:
             print("[W] 未能写入主 Secret，保留待下轮重试")
 
-    push("WorkBuddy 签到 " + time.strftime("%m-%d"), "\n".join(lines))
+    # Server酱 desp 走 Markdown 渲染，单个 \n 会被折叠成空格导致全部挤在一行；
+    # 用空行分段（\n\n）是各 Markdown 渲染器都保证换行的写法。
+    push("WorkBuddy 签到 " + time.strftime("%m-%d"), "\n\n".join(lines))
 
 
 if __name__ == "__main__":
