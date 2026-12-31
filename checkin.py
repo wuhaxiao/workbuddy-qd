@@ -42,6 +42,8 @@ API_HOST = "https://copilot.tencent.com"
 STATUS_URL = API_HOST + "/v2/billing/meter/checkin-activity-status"
 CHECKIN_URL = API_HOST + "/v2/billing/meter/daily-checkin"
 RENEW_URL = API_HOST + "/v2/plugin/auth/token/refresh"
+# 账户积分余额（客户端「积分余额」界面用的就是这个接口，不带 /v2 前缀）
+BALANCE_URL = API_HOST + "/billing/meter/get-user-resource-summary"
 X_DOMAIN = "www.workbuddy.cn"
 
 # accessToken 剩不到这么多秒就先续期（避免签到时正好过期）
@@ -416,25 +418,43 @@ def do_checkin(acct):
     return classify(resp)
 
 
-def fetch_credits(acct):
-    """查询签到活动状态，返回 (积分总数, 连签天数)；失败返回 (None, None)。
+def fetch_balance(acct):
+    """查询账户积分余额（客户端「积分余额」显示的值），失败返回 None。
 
-    实测字段：{"code":0,"data":{"total_credits":8700,"streak_days":87,...}}
-    查询失败只影响展示，不影响签到结果。
+    POST /billing/meter/get-user-resource-summary  body:{}
+    实测字段：{"data":{"TotalCredits":"7100.50000279","SubscriptionPackageName":"体验版"}}
+    注意：这不是签到活动积分（checkin-activity-status 的 total_credits），
+    两者口径不同，界面显示的是本接口的 TotalCredits。
     """
     tok = acct.get("token") or ""
     if not tok:
-        return None, None
+        return None
+    try:
+        r = requests.post(BALANCE_URL,
+                          headers=build_headers(tok, acct.get("uid", "")),
+                          json={}, timeout=15)
+        if r.status_code != 200:
+            return None
+        raw = (r.json().get("data") or {}).get("TotalCredits")
+        return float(raw) if raw not in (None, "") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def fetch_streak(acct):
+    """查询连续签到天数；失败返回 None。"""
+    tok = acct.get("token") or ""
+    if not tok:
+        return None
     try:
         r = requests.post(STATUS_URL,
                           headers=build_headers(tok, acct.get("uid", "")),
                           json=[], timeout=15)
         if r.status_code != 200:
-            return None, None
-        d = r.json().get("data") or {}
-        return d.get("total_credits"), d.get("streak_days")
+            return None
+        return (r.json().get("data") or {}).get("streak_days")
     except Exception:  # noqa: BLE001
-        return None, None
+        return None
 
 
 def push(title, content):
@@ -506,11 +526,11 @@ def main():
     summary = {"ok": 0, "already": 0, "expired": 0, "failed": 0}
     renewed = 0
 
-    def row(icon, name, short, credits, streak):
+    def row(icon, name, short, balance, streak):
         """一行一个账号，固定用 ｜ 分隔，不依赖等宽字体对齐。"""
-        c = "-" if credits is None else str(credits)
+        b = "-" if balance is None else ("%.1f" % balance)
         s = "-" if streak is None else str(streak)
-        return "%s %s ｜ %s ｜ 积分 %s ｜ 连签 %s 天" % (icon, name, short, c, s)
+        return "%s %s ｜ %s ｜ 余额 %s ｜ 连签 %s 天" % (icon, name, short, b, s)
 
     for acct in accounts:
         name = acct.get("name", "?")
@@ -533,12 +553,13 @@ def main():
         short = {"ok": "已签到", "already": "已签到", "expired": "已失效", "failed": "失败"}[status]
         if status in ("expired", "failed"):
             short = ("401 失效" if "401" in detail else detail[:24])
-        credits, streak = fetch_credits(acct) if status in ("ok", "already") else (None, None)
+        balance, streak = (fetch_balance(acct), fetch_streak(acct)) if status in ("ok", "already") else (None, None)
         # 控制台/Actions 日志脱敏；微信推送里保留完整账号名便于识别
-        print("%s %s: %s ｜ 积分 %s ｜ 连签 %s 天"
+        print("%s %s: %s ｜ 余额 %s ｜ 连签 %s 天"
               % (icon, mask(name), detail,
-                 "-" if credits is None else credits, "-" if streak is None else streak))
-        lines.append(row(icon, name, short, credits, streak))
+                 "-" if balance is None else ("%.1f" % balance),
+                 "-" if streak is None else streak))
+        lines.append(row(icon, name, short, balance, streak))
 
     total = ("成功 %d / 已签 %d / 失效 %d / 失败 %d"
              % (summary["ok"], summary["already"], summary["expired"], summary["failed"]))
